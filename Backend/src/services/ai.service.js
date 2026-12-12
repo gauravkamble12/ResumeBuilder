@@ -408,7 +408,8 @@ async function getPdfBrowser() {
     const systemExecutablePath = resolveSystemBrowserExecutablePath();
 
     sharedBrowserPromise = (async () => {
-        const puppeteer = require("puppeteer-core");
+        const puppeteerMod = await import("puppeteer-core");
+        const puppeteer = puppeteerMod.default || puppeteerMod;
         if (systemExecutablePath) {
             return puppeteer.launch({
                 executablePath: systemExecutablePath,
