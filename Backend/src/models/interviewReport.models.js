@@ -120,6 +120,10 @@ const interviewReportSchema=new mongoose.Schema({
     title:{
         type:String,
         required:[true,"title is required"]
+    },
+    structuredResume:{
+        type:mongoose.Schema.Types.Mixed,
+        default:null
     }
 },{
     timestamps:true

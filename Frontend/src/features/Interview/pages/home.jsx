@@ -19,12 +19,45 @@ export const Home = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const MAX_RESUME_BYTES = 5 * 1024 * 1024
+
+  const validateResumeFile = (file) => {
+    if (!file) return null
+    const isPdf = file.type === "application/pdf" || file.name?.toLowerCase().endsWith(".pdf")
+    if (!isPdf) {
+      return "Only PDF files are supported for resume upload."
+    }
+    if (file.size > MAX_RESUME_BYTES) {
+      return "Resume file exceeds the 5MB limit."
+    }
+    return null
+  }
+
+  const handleResumeChange = (event) => {
+    const file = event.target.files?.[0] ?? null
+    const fileError = validateResumeFile(file)
+    if (fileError) {
+      setError(fileError)
+      setResume(null)
+      if (resumeInputRef.current) resumeInputRef.current.value = ""
+      return
+    }
+    setError("")
+    setResume(file)
+  }
+
   const handleGenerateReport = async () => {
     setError("")
     const resumeFile = resumeInputRef.current?.files?.[0] || resume
 
     if (!jobDescription.trim()) {
       setError("Please provide a target job description.")
+      return
+    }
+
+    const fileError = validateResumeFile(resumeFile)
+    if (fileError) {
+      setError(fileError)
       return
     }
 
@@ -123,7 +156,7 @@ export const Home = () => {
             <label className="resume-dropzone" htmlFor="resume">
               <span className="upload-icon" aria-hidden="true">↑</span>
               <strong>{resume ? resume.name : "Click to upload or drag & drop"}</strong>
-              <span>PDF or DOCX, Max 5MB</span>
+              <span>PDF only, Max 5MB</span>
             </label>
             <input
               ref={resumeInputRef}
@@ -131,8 +164,8 @@ export const Home = () => {
               type="file"
               name="resume"
               id="resume"
-              accept=".pdf,.doc,.docx"
-              onChange={(event) => setResume(event.target.files?.[0] ?? null)}
+              accept=".pdf,application/pdf"
+              onChange={handleResumeChange}
             />
           </div>
 

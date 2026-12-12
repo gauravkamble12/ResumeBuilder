@@ -594,7 +594,7 @@ $severity-low: #3fb950;
 
 .template-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
     gap: 1rem;
 }
 
@@ -769,6 +769,166 @@ $severity-low: #3fb950;
         display: flex;
         gap: 0.5rem;
         align-items: center;
+    }
+}
+
+@media (max-width: 980px) {
+    .interview-page {
+        padding: 1rem;
+    }
+
+    .interview-layout {
+        flex-wrap: wrap;
+    }
+
+    .interview-nav {
+        width: 180px;
+    }
+
+    .interview-content {
+        min-width: 280px;
+    }
+
+    .interview-sidebar {
+        width: 200px;
+    }
+}
+
+@media (max-width: 760px) {
+    .interview-page {
+        min-height: 100svh;
+        padding: 0.75rem;
+    }
+
+    .interview-layout {
+        flex-direction: column;
+        min-height: calc(100svh - 1.5rem);
+    }
+
+    .interview-divider {
+        width: 100%;
+        height: 1px;
+    }
+
+    .interview-nav {
+        width: 100%;
+        flex-direction: column;
+        padding: 0.75rem;
+
+        .nav-content {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.35rem;
+
+            > button:first-child {
+                grid-column: 1 / -1;
+            }
+        }
+
+        &__label {
+            display: none;
+        }
+
+        &__item {
+            justify-content: center;
+            padding-inline: 0.45rem;
+            text-align: center;
+            font-size: 0.75rem;
+        }
+
+        > div:last-child {
+            width: 100%;
+            margin-top: 0.75rem !important;
+        }
+    }
+
+    .interview-content {
+        width: 100%;
+        max-height: none;
+        min-height: 0;
+        overflow-y: visible;
+        padding: 1.25rem 1rem 2rem;
+    }
+
+    .interview-sidebar {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        padding: 1rem;
+
+        .sidebar-divider {
+            display: none;
+        }
+
+        > div {
+            min-width: 0;
+        }
+    }
+
+    .resume-modal-overlay {
+        padding: 0.75rem;
+    }
+
+    .resume-modal {
+        max-height: calc(100svh - 1.5rem);
+    }
+
+    .resume-modal__header,
+    .resume-modal__body,
+    .resume-modal__footer {
+        padding-inline: 1rem;
+    }
+
+    .resume-preview-box__iframe {
+        height: min(480px, 55svh);
+    }
+}
+
+@media (max-width: 520px) {
+    .interview-nav {
+        .nav-content {
+            grid-template-columns: 1fr;
+        }
+
+        &__item {
+            justify-content: flex-start;
+            text-align: left;
+        }
+    }
+
+    .content-header {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 0.35rem;
+    }
+
+    .roadmap-day {
+        padding-left: 2.75rem;
+
+        &::before {
+            left: 14px;
+        }
+    }
+
+    .roadmap-list::before {
+        left: 21px;
+    }
+
+    .interview-sidebar {
+        grid-template-columns: 1fr;
+    }
+
+    .resume-modal__header h2 {
+        font-size: 1rem;
+    }
+
+    .resume-modal__footer {
+        align-items: stretch;
+    }
+
+    .resume-modal__footer .button {
+        width: 100%;
+        margin: 0;
     }
 }
 

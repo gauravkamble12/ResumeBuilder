@@ -1,104 +1,250 @@
-require("dotenv").config();
-const { GoogleGenAI } = require("@google/genai");
+const fs = require("fs");
+const path = require("path");
+require("dotenv").config({ path: path.resolve(__dirname, "../../.env") });
 const { z } = require("zod");
 const puppeteer = require("puppeteer");
 const { AVAILABLE_TEMPLATES, renderResumeHtml } = require("./resumeTemplates");
 
-const ai = new GoogleGenAI({
-    apiKey: process.env.GOOGLE_GENAI_API_KEY
-});
+const NVIDIA_BASE_URL = (process.env.NVIDIA_BASE_URL || "https://integrate.api.nvidia.com/v1").replace(/\/+$/, "");
 
-// Candidate models ordered by priority. If the primary model encounters rate limits
-// (429) or high demand / server overload (503/UNAVAILABLE), the system retries with
-// exponential backoff and automatically falls back down the chain.
-const CANDIDATE_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
-    "gemini-flash-lite-latest"
-];
+// Candidate NVIDIA NIM chat models ordered by priority. If the primary model encounters
+// rate limits (429) or overload (503), the system retries with exponential backoff and
+// falls back down active models (augmented dynamically from GET /v1/models).
+const DEFAULT_CANDIDATE_MODELS = Array.from(new Set([
+    ...(process.env.NVIDIA_MODEL ? [process.env.NVIDIA_MODEL.trim()] : []),
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "nvidia/nemotron-3.5-bolt-e4b",
+    "mistralai/mistral-large-4-1t-a52b",
+    "z-ai/glm-5.3-flash"
+].filter(Boolean)));
+
+const NON_CHAT_MODEL_PATTERN = /embed|guard|safety|detector|translate|nvclip|pii|calibration|starcoder|cosmos|decider|gemma-3/i;
+let cachedModels = { ids: null, expiresAt: 0 };
+
+async function getCandidateModels(apiKey) {
+    const now = Date.now();
+    if (!cachedModels.ids || now >= cachedModels.expiresAt) {
+        try {
+            const res = await fetch(`${NVIDIA_BASE_URL}/models`, {
+                headers: {
+                    "Accept": "application/json",
+                    "Authorization": `Bearer ${apiKey}`
+                }
+            });
+            if (res.ok) {
+                const payload = await res.json();
+                const activeIds = (payload?.data || [])
+                    .map((m) => m.id)
+                    .filter((id) => id && !NON_CHAT_MODEL_PATTERN.test(id));
+                if (activeIds.length > 0) {
+                    cachedModels = { ids: activeIds, expiresAt: now + 10 * 60 * 1000 };
+                }
+            }
+        } catch {
+            // Fall back to static defaults if model discovery fails
+        }
+    }
+
+    if (!cachedModels.ids) {
+        return DEFAULT_CANDIDATE_MODELS;
+    }
+
+    const activeSet = new Set(cachedModels.ids);
+    const prioritized = DEFAULT_CANDIDATE_MODELS.filter((id) => activeSet.has(id));
+    const remaining = cachedModels.ids.filter((id) => !prioritized.includes(id));
+    return [...prioritized, ...remaining.slice(0, 4)];
+}
 
 /**
- * Safely parse JSON returned by Gemini, stripping any markdown code fences if present.
+ * Safely parse JSON returned by the LLM, stripping reasoning tags or markdown code fences if present.
  */
 function cleanAndParseJson(text) {
     if (!text || typeof text !== "string") {
         throw new Error("Empty response received from AI model");
     }
-    let cleaned = text.trim();
+    let cleaned = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
     if (cleaned.startsWith("```json")) {
         cleaned = cleaned.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
     } else if (cleaned.startsWith("```")) {
         cleaned = cleaned.replace(/^```\s*/, "").replace(/\s*```$/, "");
     }
+
+    const firstBrace = cleaned.indexOf("{");
+    const lastBrace = cleaned.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+        cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+    }
+
     return JSON.parse(cleaned);
 }
 
+function buildJsonSchema(zodSchema) {
+    const schema = z.toJSONSchema(zodSchema);
+    delete schema.$schema;
+    return schema;
+}
+
+async function requestNvidiaChatCompletion({ apiKey, model, messages, responseFormat, includeThinkingDisable = true, timeoutMs = 90000 }) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+        const payload = {
+            model,
+            messages,
+            temperature: 0,
+            max_tokens: 6144
+        };
+        if (includeThinkingDisable) {
+            payload.chat_template_kwargs = { enable_thinking: false };
+        }
+        if (responseFormat) {
+            payload.response_format = responseFormat;
+        }
+
+        const res = await fetch(`${NVIDIA_BASE_URL}/chat/completions`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": `Bearer ${apiKey}`
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal
+        });
+
+        const rawText = await res.text();
+        let data = null;
+        try {
+            data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+            data = null;
+        }
+
+        if (!res.ok) {
+            const detail = data?.detail || data?.error?.message || data?.message || rawText || `HTTP ${res.status}`;
+            const err = new Error(detail);
+            err.status = res.status;
+            throw err;
+        }
+
+        const choice = data?.choices?.[0];
+        const content = choice?.message?.content;
+        if (!content || typeof content !== "string") {
+            throw new Error("Empty completion content returned by NVIDIA API");
+        }
+        if (choice?.finish_reason === "length") {
+            throw new Error(`Response truncated at max_tokens by model "${model}"`);
+        }
+        return content;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /**
- * Robust caller for Gemini API that handles:
- * - 429 Too Many Requests (Rate limits / Quota)
- * - 503 Service Unavailable / Model Overloaded (High demand)
- * - Retries with exponential backoff and jitter
- * - Automatic model failover down CANDIDATE_MODELS
+ * Robust caller for NVIDIA NIM Chat Completions API that handles:
+ * - Dynamic active model discovery via GET /v1/models
+ * - Thinking disabled via chat_template_kwargs (with fallback if unsupported by a model)
+ * - Progressive response_format fallback (json_schema -> json_object -> plain JSON prompt)
+ * - 429 Too Many Requests / 503 Unavailable / 500+ with exponential backoff & jitter
+ * - Automatic model failover down active candidate models
  */
-async function callGeminiWithRetryAndFallback(generateOptions, { maxRetries = 2 } = {}) {
+async function callNvidiaWithRetryAndFallback({ systemPrompt, userPrompt, zodSchema, schemaName }, { maxRetries = 1 } = {}) {
+    const apiKey = process.env.NVIDIA_API_KEY?.trim();
+    if (!apiKey) {
+        throw new Error("NVIDIA_API_KEY environment variable is not set");
+    }
+
+    const jsonSchema = buildJsonSchema(zodSchema);
+    const schemaInstruction = `${systemPrompt}\n\nRespond ONLY with valid JSON matching this JSON Schema (no markdown, no extra text):\n${JSON.stringify(jsonSchema)}`;
+    const candidateModels = await getCandidateModels(apiKey);
     let lastError = null;
 
-    for (const model of CANDIDATE_MODELS) {
+    for (const model of candidateModels) {
+        // 0 = json_schema, 1 = json_object, 2 = plain prompt (no response_format)
+        let formatMode = 0;
+        let includeThinkingDisable = true;
+
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
             try {
-                const response = await ai.models.generateContent({
+                const responseFormat =
+                    formatMode === 0
+                        ? { type: "json_schema", json_schema: { name: schemaName, schema: jsonSchema, strict: false } }
+                        : formatMode === 1
+                            ? { type: "json_object" }
+                            : null;
+
+                const content = await requestNvidiaChatCompletion({
+                    apiKey,
                     model,
-                    ...generateOptions
+                    messages: [
+                        { role: "system", content: schemaInstruction },
+                        { role: "user", content: userPrompt }
+                    ],
+                    responseFormat,
+                    includeThinkingDisable
                 });
-                return { response, modelUsed: model };
+
+                const parsed = zodSchema.parse(cleanAndParseJson(content));
+                return { parsed, modelUsed: model };
             } catch (err) {
                 lastError = err;
                 const errMsg = (err?.message || "").toLowerCase();
-                const errStatus = err?.status || err?.code || 0;
+                const errStatus = err?.status || 0;
 
-                const isOverloadedOrRateLimited =
+                if (errStatus === 401 || errStatus === 403) {
+                    throw new Error(`NVIDIA API authentication failed (${errStatus}): ${err.message}`);
+                }
+
+                if (includeThinkingDisable && (errStatus === 400 || errStatus === 422) && /chat_template_kwargs|enable_thinking|extra_fields/i.test(errMsg)) {
+                    includeThinkingDisable = false;
+                    console.warn(`[NVIDIA] Model "${model}" rejected chat_template_kwargs; retrying without it.`);
+                    attempt -= 1;
+                    continue;
+                }
+
+                if (formatMode < 2 && (errStatus === 400 || errStatus === 422) && /response_format|json_schema|json_object|schema/i.test(errMsg)) {
+                    formatMode += 1;
+                    console.warn(`[NVIDIA] Model "${model}" rejected response_format; switching to fallback mode ${formatMode}.`);
+                    attempt -= 1;
+                    continue;
+                }
+
+                const isTransient =
                     errStatus === 429 ||
+                    errStatus === 502 ||
                     errStatus === 503 ||
+                    errStatus === 504 ||
                     errStatus === 500 ||
-                    errMsg.includes("resource_exhausted") ||
-                    errMsg.includes("quota") ||
+                    err?.name === "AbortError" ||
                     errMsg.includes("rate limit") ||
-                    errMsg.includes("high demand") ||
                     errMsg.includes("overloaded") ||
                     errMsg.includes("unavailable") ||
-                    errMsg.includes("try again later");
+                    errMsg.includes("timeout");
 
                 console.warn(
-                    `[Gemini] Model "${model}" attempt ${attempt + 1}/${maxRetries + 1} failed: ${err.message || err}`
+                    `[NVIDIA] Model "${model}" attempt ${attempt + 1}/${maxRetries + 1} failed: ${err.message || err}`
                 );
 
-                if (isOverloadedOrRateLimited && attempt < maxRetries) {
+                if (isTransient && attempt < maxRetries) {
                     const backoffMs = 1200 * Math.pow(2, attempt) + Math.floor(Math.random() * 400);
-                    console.log(`[Gemini] Waiting ${backoffMs}ms before retry due to high demand / rate limit...`);
-                    await new Promise(res => setTimeout(res, backoffMs));
+                    await new Promise((res) => setTimeout(res, backoffMs));
                 } else {
-                    // Stop retrying this specific model and fall back to the next model
                     break;
                 }
             }
         }
-        console.warn(`[Gemini] Falling back from model "${model}" to next candidate...`);
+        console.warn(`[NVIDIA] Falling back from model "${model}" to next candidate...`);
     }
 
     throw new Error(
-        `Gemini AI service is currently experiencing very high demand. Please try again in a few moments. (Details: ${
+        `AI service is currently experiencing high demand or is unavailable. Please try again in a few moments. (Details: ${
             lastError?.message || "All fallback models unavailable"
         })`
     );
-}
-
-async function invokeGeminiAi() {
-    const { response } = await callGeminiWithRetryAndFallback({
-        contents: "Hello gemini! Explain what is Interview?"
-    });
-    console.log(response.text);
-    return response.text;
 }
 
 const interviewReportSchema = z.object({
@@ -126,21 +272,21 @@ const interviewReportSchema = z.object({
 });
 
 async function generateInterviewReport({ resume, selfDescription, jobDescription }) {
-    const prompt = `Generate an interview preparation report for a candidate based on the following details:
+    const userPrompt = `Generate an interview preparation report for a candidate based on the following details:
 Resume: ${resume || "Not provided"}
 Self Description: ${selfDescription || "Not provided"}
-Job Description: ${jobDescription || "Not provided"}
-`;
+Job Description: ${jobDescription || "Not provided"}`;
 
-    const { response } = await callGeminiWithRetryAndFallback({
-        contents: prompt,
-        config: {
-            responseMimeType: "application/json",
-            responseSchema: z.toJSONSchema(interviewReportSchema, { target: "openapi-3.0" })
-        }
+    const { parsed, modelUsed } = await callNvidiaWithRetryAndFallback({
+        systemPrompt: "You are an expert technical interviewer and career coach.",
+        userPrompt,
+        zodSchema: interviewReportSchema,
+        schemaName: "interview_report"
     });
 
-    return cleanAndParseJson(response.text);
+    console.log(`[Interview] Report generated using ${modelUsed}`);
+    parsed.matchScore = Math.max(0, Math.min(100, Math.round(parsed.matchScore)));
+    return parsed;
 }
 
 // ── Structured Schema for strictly 1-page ATS resumes ────────────────────────
@@ -185,11 +331,10 @@ const structuredResumeSchema = z.object({
 
 /**
  * Synthesizes candidate background + target job description into structured,
- * highly tailored resume data using Gemini AI with resilience & fallbacks.
+ * highly tailored resume data using NVIDIA NIM API with resilience & fallbacks.
  */
 async function generateStructuredResumeData({ resume, selfDescription, jobDescription }) {
-    const prompt = `You are a Principal Technical Recruiter and Executive Resume Writer at a top-tier tech firm (FAANG/Fortune 500).
-Your mission is to transform the candidate's raw profile into an outstanding, ATS-optimized, high-converting resume tailored directly to the target job description.
+    const userPrompt = `Transform the candidate's raw profile into an outstanding, ATS-optimized, high-converting resume tailored directly to the target job description.
 
 CRITICAL 1-PAGE DENSITY INSTRUCTIONS:
 1. The resume MUST STRICTLY fit onto ONE SINGLE A4 PAGE.
@@ -207,54 +352,146 @@ Candidate Self-Description:
 ${selfDescription || "Not provided"}
 
 Target Job Description:
-${jobDescription || "Not provided"}
+${jobDescription || "Not provided"}`;
 
-Return ONLY the JSON conforming to the schema.`;
-
-    const { response, modelUsed } = await callGeminiWithRetryAndFallback({
-        contents: prompt,
-        config: {
-            responseMimeType: "application/json",
-            responseSchema: z.toJSONSchema(structuredResumeSchema, { target: "openapi-3.0" })
-        }
+    const { parsed, modelUsed } = await callNvidiaWithRetryAndFallback({
+        systemPrompt: "You are a Principal Technical Recruiter and Executive Resume Writer at a top-tier tech firm (FAANG/Fortune 500).",
+        userPrompt,
+        zodSchema: structuredResumeSchema,
+        schemaName: "structured_resume"
     });
 
     console.log(`[Resume] Structured resume data successfully generated using ${modelUsed}`);
-    return cleanAndParseJson(response.text);
+    return parsed;
+}
+
+let sharedBrowserPromise = null;
+
+function resolveBrowserExecutablePath() {
+    if (typeof process.env.PUPPETEER_EXECUTABLE_PATH === "string" && process.env.PUPPETEER_EXECUTABLE_PATH && fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)) {
+        return process.env.PUPPETEER_EXECUTABLE_PATH;
+    }
+
+    try {
+        const bundledPath = puppeteer.executablePath();
+        if (typeof bundledPath === "string" && bundledPath && fs.existsSync(bundledPath)) {
+            return bundledPath;
+        }
+    } catch {
+        // Ignore and fall back to system browsers
+    }
+
+    const systemCandidates = process.platform === "win32"
+        ? [
+            "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+            "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+            process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Google\\Chrome\\Application\\chrome.exe") : "",
+            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+            "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
+        ]
+        : process.platform === "darwin"
+            ? [
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+            ]
+            : [
+                "/usr/bin/google-chrome",
+                "/usr/bin/chromium",
+                "/usr/bin/chromium-browser"
+            ];
+
+    return systemCandidates.find((candidate) => candidate && fs.existsSync(candidate)) || undefined;
+}
+
+async function getPdfBrowser() {
+    if (sharedBrowserPromise) {
+        try {
+            const browser = await sharedBrowserPromise;
+            if (browser.connected) {
+                return browser;
+            }
+        } catch {
+            sharedBrowserPromise = null;
+        }
+    }
+
+    const executablePath = resolveBrowserExecutablePath();
+    const launchOptions = {
+        headless: true,
+        args: [
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--no-first-run"
+        ]
+    };
+    if (executablePath) {
+        launchOptions.executablePath = executablePath;
+    }
+
+    sharedBrowserPromise = puppeteer.launch(launchOptions);
+
+    try {
+        return await sharedBrowserPromise;
+    } catch (err) {
+        sharedBrowserPromise = null;
+        throw err;
+    }
+}
+
+async function closePdfBrowser() {
+    if (!sharedBrowserPromise) return;
+    try {
+        const browser = await sharedBrowserPromise;
+        await browser.close();
+    } catch {
+        // Ignore shutdown errors
+    } finally {
+        sharedBrowserPromise = null;
+    }
 }
 
 /**
- * Puppeteer PDF generator strictly tuned for single-page A4 output.
+ * Puppeteer PDF generator tuned for single-page A4 output with automatic scale-to-fit.
  */
 async function generatePdfFromHtml(htmlContent) {
-    let browser;
-    try {
-        browser = await puppeteer.launch({
-            headless: "new",
-            args: [
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-gpu",
-                "--no-first-run",
-                "--no-zygote"
-            ]
-        });
-        const page = await browser.newPage();
+    const browser = await getPdfBrowser();
+    const page = await browser.newPage();
 
-        // Standard A4 at 96 DPI is ~794px x 1123px
+    try {
         await page.setViewport({
             width: 794,
             height: 1123,
             deviceScaleFactor: 2
         });
 
-        await page.setContent(htmlContent, { waitUntil: "networkidle0" });
+        await page.setContent(htmlContent, { waitUntil: "load" });
+
+        // Compute content height vs printable A4 height (281mm after 8mm top/bottom @page margins)
+        const scale = await page.evaluate(() => {
+            const probe = document.createElement("div");
+            probe.style.height = "281mm";
+            probe.style.position = "absolute";
+            probe.style.visibility = "hidden";
+            document.body.appendChild(probe);
+            const maxPrintablePx = probe.getBoundingClientRect().height;
+            probe.remove();
+
+            const pageEl = document.querySelector(".page");
+            const contentHeightPx = pageEl ? pageEl.scrollHeight : document.body.scrollHeight;
+            if (!maxPrintablePx || !contentHeightPx || contentHeightPx <= maxPrintablePx) {
+                return 1;
+            }
+            const fitScale = (maxPrintablePx / contentHeightPx) * 0.985;
+            return Math.max(0.7, Math.min(1, Number(fitScale.toFixed(3))));
+        });
 
         const pdfBuffer = await page.pdf({
             format: "A4",
             printBackground: true,
-            pageRanges: "1", // STRICTLY 1 PAGE ONLY
+            scale,
+            pageRanges: "1",
             preferCSSPageSize: true,
             margin: {
                 top: "8mm",
@@ -266,32 +503,22 @@ async function generatePdfFromHtml(htmlContent) {
 
         return pdfBuffer;
     } finally {
-        if (browser) {
-            await browser.close();
-        }
+        await page.close();
     }
 }
 
 /**
- * Generates an ATS-optimized single-page PDF resume using the chosen company template.
- * @param {Object} options
- * @param {string} [options.resume] - Raw resume text from PDF or user
- * @param {string} [options.selfDescription] - User self-description
- * @param {string} [options.jobDescription] - Target job description
- * @param {string} [options.template] - 'harvard' | 'modern' | 'executive' | 'compact'
+ * Generates an ATS-optimized single-page PDF resume using the chosen template.
+ * Accepts optional precomputed resumeData to avoid duplicate Gemini API calls.
  */
-async function generateResumepdf({ resume, selfDescription, jobDescription, template = "harvard" }) {
-    // 1. Synthesize and tailor candidate information to the target job
-    const resumeData = await generateStructuredResumeData({
+async function generateResumepdf({ resume, selfDescription, jobDescription, template = "harvard", resumeData: existingResumeData = null }) {
+    const resumeData = existingResumeData || await generateStructuredResumeData({
         resume,
         selfDescription,
         jobDescription
     });
 
-    // 2. Render HTML using the chosen industry standard template
     const htmlContent = renderResumeHtml(resumeData, template);
-
-    // 3. Render strictly 1-page PDF using Puppeteer
     const pdfBuffer = await generatePdfFromHtml(htmlContent);
 
     return {
@@ -303,9 +530,10 @@ async function generateResumepdf({ resume, selfDescription, jobDescription, temp
 
 /**
  * Generates only the HTML preview for the frontend.
+ * Accepts optional precomputed resumeData to avoid duplicate Gemini API calls.
  */
-async function generateResumeHtmlOnly({ resume, selfDescription, jobDescription, template = "harvard" }) {
-    const resumeData = await generateStructuredResumeData({
+async function generateResumeHtmlOnly({ resume, selfDescription, jobDescription, template = "harvard", resumeData: existingResumeData = null }) {
+    const resumeData = existingResumeData || await generateStructuredResumeData({
         resume,
         selfDescription,
         jobDescription
@@ -322,5 +550,5 @@ module.exports = {
     generateResumeHtmlOnly,
     renderResumeHtml,
     generatePdfFromHtml,
-    invokeGeminiAi
+    closePdfBrowser
 };

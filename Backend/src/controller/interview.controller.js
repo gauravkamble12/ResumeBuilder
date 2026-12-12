@@ -1,26 +1,62 @@
+const mongoose = require("mongoose");
 const { PDFParse } = require("pdf-parse");
 const {
     generateInterviewReport,
+    generateStructuredResumeData,
     generateResumepdf,
     generateResumeHtmlOnly,
     AVAILABLE_TEMPLATES
 } = require("../services/ai.service");
 const interviewReportModel = require("../models/interviewReport.models");
 
+const VALID_TEMPLATE_IDS = new Set(AVAILABLE_TEMPLATES.map((t) => t.id));
+
+function resolveTemplateId(rawTemplate) {
+    if (!rawTemplate) return "harvard";
+    const normalized = String(rawTemplate).trim().toLowerCase();
+    return VALID_TEMPLATE_IDS.has(normalized) ? normalized : null;
+}
+
+async function getOrSynthesizeResumeData(interviewReport, { forceRefresh = false } = {}) {
+    if (!forceRefresh && interviewReport.structuredResume) {
+        return interviewReport.structuredResume;
+    }
+
+    const resumeData = await generateStructuredResumeData({
+        resume: interviewReport.resume,
+        selfDescription: interviewReport.selfDescription,
+        jobDescription: interviewReport.jobDescription
+    });
+
+    interviewReport.structuredResume = resumeData;
+    await interviewReport.save();
+    return resumeData;
+}
+
 async function generateInterViewReportController(req, res) {
     try {
         let resumeContent = "";
         if (req.file) {
             const parser = new PDFParse({ data: req.file.buffer });
-            resumeContent = (await parser.getText()).text;
-            await parser.destroy();
+            try {
+                resumeContent = (await parser.getText()).text?.trim() || "";
+            } finally {
+                await parser.destroy();
+            }
         }
 
-        const { selfDescription, jobDescription } = req.body;
+        const selfDescription = req.body?.selfDescription?.trim() || "";
+        const jobDescription = req.body?.jobDescription?.trim() || "";
+
+        if (!jobDescription) {
+            return res.status(400).json({
+                message: "Job Description is required"
+            });
+        }
 
         if (!resumeContent && !selfDescription) {
             return res.status(400).json({
-                message: "Either a Resume file or a Self-Description is required"
+                message: "Either a Resume PDF file or a Self-Description is required"
             });
         }
 
@@ -53,6 +89,12 @@ async function generateInterViewReportController(req, res) {
 async function getInterviewReportByIdController(req, res) {
     try {
         const { interviewId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(interviewId)) {
+            return res.status(400).json({
+                message: "Invalid interview report ID"
+            });
+        }
+
         const interviewReport = await interviewReportModel.findOne({
             _id: interviewId,
             user: req.user.id
@@ -80,7 +122,7 @@ async function getAllInterviewReportController(req, res) {
         const interviewReports = await interviewReportModel
             .find({ user: req.user.id })
             .sort({ createdAt: -1 })
-            .select("-resume -selfDescription -jobDescription -__v -technicalQuestions -behavioralQuestions -skillGaps -preparationPlan");
+            .select("-resume -selfDescription -jobDescription -structuredResume -__v -technicalQuestions -behavioralQuestions -skillGaps -preparationPlan");
 
         res.status(200).json({
             message: "Interview reports fetched successfully",
@@ -115,6 +157,19 @@ async function getResumeTemplatesController(req, res) {
 async function getResumePreviewController(req, res) {
     try {
         const { interviewReportId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(interviewReportId)) {
+            return res.status(400).json({
+                message: "Invalid interview report ID"
+            });
+        }
+
+        const template = resolveTemplateId(req.query.template || req.body?.template);
+        if (!template) {
+            return res.status(400).json({
+                message: `Invalid template. Choose one of: ${Array.from(VALID_TEMPLATE_IDS).join(", ")}`
+            });
+        }
+
         const interviewReport = await interviewReportModel.findOne({
             _id: interviewReportId,
             user: req.user.id
@@ -126,14 +181,11 @@ async function getResumePreviewController(req, res) {
             });
         }
 
-        const template = req.query.template || req.body?.template || "harvard";
-        const { resume, jobDescription, selfDescription } = interviewReport;
-
+        const forceRefresh = req.query.refresh === "true";
+        const cachedResumeData = await getOrSynthesizeResumeData(interviewReport, { forceRefresh });
         const { htmlContent, resumeData } = await generateResumeHtmlOnly({
-            resume,
-            jobDescription,
-            selfDescription,
-            template
+            template,
+            resumeData: cachedResumeData
         });
 
         if (req.query.format === "html") {
@@ -161,6 +213,19 @@ async function getResumePreviewController(req, res) {
 async function generateResumePdfController(req, res) {
     try {
         const { interviewReportId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(interviewReportId)) {
+            return res.status(400).json({
+                message: "Invalid interview report ID"
+            });
+        }
+
+        const template = resolveTemplateId(req.query.template || req.body?.template);
+        if (!template) {
+            return res.status(400).json({
+                message: `Invalid template. Choose one of: ${Array.from(VALID_TEMPLATE_IDS).join(", ")}`
+            });
+        }
+
         const interviewReport = await interviewReportModel.findOne({
             _id: interviewReportId,
             user: req.user.id
@@ -172,14 +237,11 @@ async function generateResumePdfController(req, res) {
             });
         }
 
-        const template = req.query.template || req.body?.template || "harvard";
-        const { resume, jobDescription, selfDescription } = interviewReport;
-
+        const forceRefresh = req.query.refresh === "true";
+        const cachedResumeData = await getOrSynthesizeResumeData(interviewReport, { forceRefresh });
         const { pdfBuffer } = await generateResumepdf({
-            resume,
-            jobDescription,
-            selfDescription,
-            template
+            template,
+            resumeData: cachedResumeData
         });
 
         res.setHeader("Content-Type", "application/pdf");

@@ -9,7 +9,14 @@ const NAV_ITEMS = [
     { id: 'roadmap', label: 'Road Map', icon: (<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11" /></svg>) },
 ]
 
-const RESUME_TEMPLATES = [
+const BADGE_TYPE_BY_TEMPLATE = {
+    harvard: 'rec',
+    modern: 'tech',
+    executive: 'corp',
+    compact: 'dense'
+}
+
+const DEFAULT_RESUME_TEMPLATES = [
     {
         id: 'harvard',
         name: 'Harvard ATS Classic',
@@ -17,7 +24,7 @@ const RESUME_TEMPLATES = [
         badge: 'Recommended #1',
         badgeType: 'rec',
         atsScore: '99% ATS Pass Rate',
-        desc: 'The gold standard single-column Ivy League format. Standard reverse-chronological order, standard typography, 100% parse accuracy across Taleo, Workday & Greenhouse.'
+        description: 'The gold standard single-column Ivy League format. Standard reverse-chronological order, standard typography, 100% parse accuracy across Taleo, Workday & Greenhouse.'
     },
     {
         id: 'modern',
@@ -26,7 +33,7 @@ const RESUME_TEMPLATES = [
         badge: 'Tech Standard',
         badgeType: 'tech',
         atsScore: '98% ATS Pass Rate',
-        desc: 'Modern crisp layout with sleek slate accents, Google XYZ formula impact bullets, and categorized developer skill blocks.'
+        description: 'Modern crisp layout with sleek slate accents, Google XYZ formula impact bullets, and categorized developer skill blocks.'
     },
     {
         id: 'executive',
@@ -35,7 +42,7 @@ const RESUME_TEMPLATES = [
         badge: 'Corporate Choice',
         badgeType: 'corp',
         atsScore: '99% ATS Pass Rate',
-        desc: 'Minimalist executive aesthetic featuring a tailored Executive Summary aligning leadership experience with target company objectives.'
+        description: 'Minimalist executive aesthetic featuring a tailored Executive Summary aligning leadership experience with target company objectives.'
     },
     {
         id: 'compact',
@@ -44,7 +51,7 @@ const RESUME_TEMPLATES = [
         badge: 'High Density',
         badgeType: 'dense',
         atsScore: '97% ATS Pass Rate',
-        desc: 'Ultra-compact single-page layout engineered for rich technical projects, internships, and extensive developer toolsets.'
+        description: 'Ultra-compact single-page layout engineered for rich technical projects, internships, and extensive developer toolsets.'
     }
 ]
 
@@ -98,10 +105,12 @@ export const Interview = () => {
     const [ activeNav, setActiveNav ] = useState('technical')
     const [ showResumeModal, setShowResumeModal ] = useState(false)
     const [ selectedTemplate, setSelectedTemplate ] = useState('harvard')
+    const [ templates, setTemplates ] = useState(DEFAULT_RESUME_TEMPLATES)
     const [ previewHtml, setPreviewHtml ] = useState('')
     const [ previewError, setPreviewError ] = useState('')
     const [ downloadError, setDownloadError ] = useState('')
     const [ downloadSuccess, setDownloadSuccess ] = useState(false)
+    const [ reportError, setReportError ] = useState('')
 
     const {
         report,
@@ -109,6 +118,7 @@ export const Interview = () => {
         loading,
         downloadingPdf,
         previewLoading,
+        getResumeTemplates,
         getResumePdf,
         getResumePreview
     } = useInterview()
@@ -116,12 +126,48 @@ export const Interview = () => {
     const { interviewId } = useParams()
     const navigate = useNavigate()
 
-    useEffect(() => {
-        if (interviewId) {
-            getReportById(interviewId)
+    const handleRetryLoadReport = async () => {
+        if (!interviewId) return
+        setReportError('')
+        try {
+            await getReportById(interviewId)
+        } catch (err) {
+            setReportError(err?.response?.data?.message || err?.message || 'Failed to load interview report.')
         }
+    }
+
+    useEffect(() => {
+        let active = true
+        if (interviewId && report?._id !== interviewId) {
+            getReportById(interviewId)
+                .then(() => {
+                    if (active) setReportError('')
+                })
+                .catch((err) => {
+                    if (active) {
+                        setReportError(err?.response?.data?.message || err?.message || 'Failed to load interview report.')
+                    }
+                })
+        }
+        return () => { active = false }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [ interviewId ])
+
+    useEffect(() => {
+        let active = true
+        getResumeTemplates().then((fetched) => {
+            if (!active || !fetched?.length) return
+            setTemplates(
+                fetched.map((tmpl) => ({
+                    ...tmpl,
+                    badgeType: tmpl.badgeType || BADGE_TYPE_BY_TEMPLATE[tmpl.id] || 'rec',
+                    description: tmpl.description || tmpl.desc || ''
+                }))
+            )
+        })
+        return () => { active = false }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [])
 
     const handleOpenModal = () => {
         setShowResumeModal(true)
@@ -171,10 +217,33 @@ export const Interview = () => {
         }
     }
 
-    if (loading || !report) {
+    if (loading) {
         return (
             <main className='loading-screen'>
                 <h1>Loading your interview plan...</h1>
+            </main>
+        )
+    }
+
+    if (reportError || !report) {
+        return (
+            <main className='loading-screen'>
+                <h1>{reportError || 'Interview report not found'}</h1>
+                <div style={{ display: 'flex', gap: '0.75rem' }}>
+                    <button type="button" className="button primary-button" onClick={() => navigate('/')}>
+                        Back to Home
+                    </button>
+                    {reportError && (
+                        <button
+                            type="button"
+                            className="button"
+                            onClick={handleRetryLoadReport}
+                            style={{ background: '#1c2230', color: '#e6edf3', border: '1px solid #2a3348' }}
+                        >
+                            Retry
+                        </button>
+                    )}
+                </div>
             </main>
         )
     }
@@ -183,10 +252,11 @@ export const Interview = () => {
     const behavioralQuestions = report.behavioralQuestions || report.behaviouralQuestions || []
     const preparationPlan = report.preparationPlan || []
     const skillGaps = report.skillGaps || []
+    const matchScore = report.matchScore ?? 0
 
     const scoreColor =
-        (report.matchScore ?? 0) >= 80 ? 'score--high' :
-            (report.matchScore ?? 0) >= 60 ? 'score--mid' : 'score--low'
+        matchScore >= 80 ? 'score--high' :
+            matchScore >= 60 ? 'score--mid' : 'score--low'
 
     return (
         <div className='interview-page'>
@@ -295,8 +365,8 @@ export const Interview = () => {
                                 <span className='content-header__count'>{preparationPlan.length}-day plan</span>
                             </div>
                             <div className='roadmap-list'>
-                                {preparationPlan.map((day) => (
-                                    <RoadMapDay key={day.day} day={day} />
+                                {preparationPlan.map((day, idx) => (
+                                    <RoadMapDay key={day._id || day.day || idx} day={day} />
                                 ))}
                             </div>
                         </section>
@@ -312,11 +382,11 @@ export const Interview = () => {
                     <div className='match-score'>
                         <p className='match-score__label'>Match Score</p>
                         <div className={`match-score__ring ${scoreColor}`}>
-                            <span className='match-score__value'>{report.matchScore}</span>
+                            <span className='match-score__value'>{matchScore}</span>
                             <span className='match-score__pct'>%</span>
                         </div>
                         <p className='match-score__sub'>
-                            {(report.matchScore ?? 0) >= 80 ? 'Strong match for this role' : (report.matchScore ?? 0) >= 60 ? 'Moderate match for this role' : 'Skill gaps identified'}
+                            {matchScore >= 80 ? 'Strong match for this role' : matchScore >= 60 ? 'Moderate match for this role' : 'Skill gaps identified'}
                         </p>
                     </div>
 
@@ -408,7 +478,7 @@ export const Interview = () => {
 
                             {/* Template Cards Grid */}
                             <div className="template-grid">
-                                {RESUME_TEMPLATES.map(tmpl => {
+                                {templates.map(tmpl => {
                                     const isSelected = selectedTemplate === tmpl.id
                                     return (
                                         <div
@@ -428,7 +498,7 @@ export const Interview = () => {
                                                 </span>
                                             </div>
                                             <p className="template-card__tagline">{tmpl.tagline}</p>
-                                            <p className="template-card__desc">{tmpl.desc}</p>
+                                            <p className="template-card__desc">{tmpl.description || tmpl.desc}</p>
                                             <div className="template-card__meta">
                                                 <span className="template-card__ats">
                                                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
@@ -527,7 +597,7 @@ export const Interview = () => {
                                     {previewLoading ? 'Loading Preview...' : 'Preview Template'}
                                 </button>
                                 <span style={{ fontSize: '0.75rem', color: '#7d8590' }}>
-                                    Selected: <strong>{RESUME_TEMPLATES.find(t => t.id === selectedTemplate)?.name}</strong>
+                                    Selected: <strong>{templates.find(t => t.id === selectedTemplate)?.name}</strong>
                                 </span>
                             </div>
 

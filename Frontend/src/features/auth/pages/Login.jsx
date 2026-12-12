@@ -1,63 +1,68 @@
-import "../auth.form.scss"
-import { Link } from "react-router";
+import "../auth.form.scss";
+import { Link, Navigate, useNavigate } from "react-router";
 import { useAuth } from "../hooks/useAuth";
 import { useState } from "react";
-import { useNavigate } from "react-router";
 
 export const Login = () => {
-    const { loading, handleLogin } = useAuth()
+    const { user, loading, submitting, handleLogin } = useAuth();
     const navigate = useNavigate();
-    const [email, setemail] = useState("")
-    const [password, setpassword] = useState("")
-    const [error, setError] = useState("")
+    const [email, setemail] = useState("");
+    const [password, setpassword] = useState("");
+    const [error, setError] = useState("");
+
+    if (!loading && user) {
+        return <Navigate to="/" replace />;
+    }
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        setError("")
+        setError("");
         try {
-            await handleLogin({ email, password })
-            navigate('/')
+            await handleLogin({ email, password });
+            navigate("/");
         } catch (err) {
-            setError(err.response?.data?.message || "Login failed")
+            setError(err.response?.data?.message || "Login failed");
         }
-    }
-
-    if (loading) {
-        return (<main><h1>Loading.....</h1></main>)
-    }
+    };
 
     return (
-        <main>
+        <main className="auth-page">
             <div className="form-container">
                 <h1>Login</h1>
-                {error && <p style={{ color: "red" }}>{error}</p>}
+                {error && <p className="auth-error">{error}</p>}
                 <form onSubmit={handleSubmit}>
                     <div className="input-group">
                         <label htmlFor="email">Email</label>
                         <input
-                            onChange={(e) => { setemail(e.target.value) }}
+                            value={email}
+                            onChange={(e) => setemail(e.target.value)}
                             type="email"
                             id="email"
                             name="email"
                             placeholder="Enter email address"
+                            autoComplete="email"
                             required
                         />
                     </div>
                     <div className="input-group">
-                        <label htmlFor="password">password</label>
+                        <label htmlFor="password">Password</label>
                         <input
-                            onChange={(e) => { setpassword(e.target.value) }}
+                            value={password}
+                            onChange={(e) => setpassword(e.target.value)}
                             type="password"
                             id="password"
                             name="password"
                             placeholder="Enter password"
+                            autoComplete="current-password"
                             required
                         />
                     </div>
-                    <button className="button primary-button">Login</button>
+                    <button className="button primary-button" type="submit" disabled={submitting}>
+                        {submitting ? "Logging in..." : "Login"}
+                    </button>
                 </form>
-                <p>Don't have an account? <Link to="/register">Register</Link></p>
-            </div> 
+                <p>Don&apos;t have an account? <Link to="/register">Register</Link></p>
+            </div>
         </main>
-    )
-}
+    );
+};

@@ -52,6 +52,30 @@ function escapeHtml(str) {
         .replace(/'/g, "&#039;");
 }
 
+function sanitizeUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return "";
+
+    if (/^(javascript|data|vbscript|file):/i.test(trimmed)) {
+        return "";
+    }
+
+    const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+        ? trimmed
+        : `https://${trimmed}`;
+
+    try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            return parsed.href;
+        }
+    } catch {
+        return "";
+    }
+    return "";
+}
+
 function renderContacts(contact, separator = "|") {
     if (!contact) return "";
     const items = [];
@@ -59,19 +83,25 @@ function renderContacts(contact, separator = "|") {
     if (contact.email) items.push(`<a href="mailto:${escapeHtml(contact.email)}">${escapeHtml(contact.email)}</a>`);
     if (contact.location) items.push(escapeHtml(contact.location));
     if (contact.linkedin) {
-        const url = contact.linkedin.startsWith("http") ? contact.linkedin : `https://${contact.linkedin}`;
-        items.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener">LinkedIn</a>`);
+        const url = sanitizeUrl(contact.linkedin);
+        if (url) items.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">LinkedIn</a>`);
     }
     if (contact.github) {
-        const url = contact.github.startsWith("http") ? contact.github : `https://${contact.github}`;
-        items.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener">GitHub</a>`);
+        const url = sanitizeUrl(contact.github);
+        if (url) items.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">GitHub</a>`);
     }
     if (contact.portfolio) {
-        const url = contact.portfolio.startsWith("http") ? contact.portfolio : `https://${contact.portfolio}`;
-        items.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener">Portfolio</a>`);
+        const url = sanitizeUrl(contact.portfolio);
+        if (url) items.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Portfolio</a>`);
     }
 
     return items.join(` <span class="sep">${separator}</span> `);
+}
+
+function renderProjectLink(link, label) {
+    const safeUrl = sanitizeUrl(link);
+    if (!safeUrl) return "";
+    return `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
 }
 
 // ── 1. Harvard ATS Classic ──────────────────────────────────────────────────
@@ -95,8 +125,6 @@ function renderHarvard(data) {
   }
   html, body {
     width: 100%;
-    height: 100%;
-    max-height: 281mm;
     margin: 0;
     padding: 0;
     background: #ffffff;
@@ -104,7 +132,6 @@ function renderHarvard(data) {
     font-family: 'Times New Roman', Times, Georgia, serif;
     font-size: 9.5pt;
     line-height: 1.28;
-    overflow: hidden;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -117,7 +144,6 @@ function renderHarvard(data) {
   }
   .page {
     width: 100%;
-    max-height: 281mm;
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
@@ -292,7 +318,7 @@ function renderHarvard(data) {
             <span class="entry-title">${escapeHtml(p.name)}</span>
             ${p.techStack ? ` <span class="entry-company">(${escapeHtml(p.techStack)})</span>` : ""}
           </div>
-          <div class="entry-right">${p.link ? `<a href="${escapeHtml(p.link)}" target="_blank">Project Link</a>` : ""}</div>
+          <div class="entry-right">${renderProjectLink(p.link, "Project Link")}</div>
         </div>
         ${p.bullets && p.bullets.length > 0 ? `
         <ul class="bullet-list">
@@ -351,8 +377,6 @@ function renderModern(data) {
   }
   html, body {
     width: 100%;
-    height: 100%;
-    max-height: 281mm;
     margin: 0;
     padding: 0;
     background: #ffffff;
@@ -360,7 +384,6 @@ function renderModern(data) {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     font-size: 9.3pt;
     line-height: 1.28;
-    overflow: hidden;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -370,7 +393,6 @@ function renderModern(data) {
   }
   .page {
     width: 100%;
-    max-height: 281mm;
     display: flex;
     flex-direction: column;
   }
@@ -567,7 +589,7 @@ function renderModern(data) {
             <span class="entry-title">${escapeHtml(p.name)}</span>
             ${p.techStack ? ` <span style="color:#64748b; font-size:8.3pt;">— [${escapeHtml(p.techStack)}]</span>` : ""}
           </div>
-          <div class="entry-right">${p.link ? `<a href="${escapeHtml(p.link)}" target="_blank">Demo / GitHub</a>` : ""}</div>
+          <div class="entry-right">${renderProjectLink(p.link, "Demo / GitHub")}</div>
         </div>
         ${p.bullets && p.bullets.length > 0 ? `
         <ul class="bullet-list">
@@ -624,8 +646,6 @@ function renderExecutive(data) {
   }
   html, body {
     width: 100%;
-    height: 100%;
-    max-height: 281mm;
     margin: 0;
     padding: 0;
     background: #ffffff;
@@ -633,7 +653,6 @@ function renderExecutive(data) {
     font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
     font-size: 9.3pt;
     line-height: 1.28;
-    overflow: hidden;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -643,7 +662,6 @@ function renderExecutive(data) {
   }
   .page {
     width: 100%;
-    max-height: 281mm;
     display: flex;
     flex-direction: column;
   }
@@ -831,7 +849,7 @@ function renderExecutive(data) {
             <span class="entry-title">${escapeHtml(p.name)}</span>
             ${p.techStack ? ` <span class="entry-company">[${escapeHtml(p.techStack)}]</span>` : ""}
           </div>
-          <div class="entry-right">${p.link ? `<a href="${escapeHtml(p.link)}" target="_blank">View Project</a>` : ""}</div>
+          <div class="entry-right">${renderProjectLink(p.link, "View Project")}</div>
         </div>
         ${p.bullets && p.bullets.length > 0 ? `
         <ul class="bullet-list">
@@ -888,8 +906,6 @@ function renderCompact(data) {
   }
   html, body {
     width: 100%;
-    height: 100%;
-    max-height: 283mm;
     margin: 0;
     padding: 0;
     background: #ffffff;
@@ -897,7 +913,6 @@ function renderCompact(data) {
     font-family: Arial, Helvetica, sans-serif;
     font-size: 9pt;
     line-height: 1.25;
-    overflow: hidden;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -907,7 +922,6 @@ function renderCompact(data) {
   }
   .page {
     width: 100%;
-    max-height: 283mm;
     display: flex;
     flex-direction: column;
   }
@@ -1068,7 +1082,7 @@ function renderCompact(data) {
             <span class="entry-title">${escapeHtml(p.name)}</span>
             ${p.techStack ? ` <span class="entry-company">(${escapeHtml(p.techStack)})</span>` : ""}
           </div>
-          <div class="entry-right">${p.link ? `<a href="${escapeHtml(p.link)}" target="_blank">Link</a>` : ""}</div>
+          <div class="entry-right">${renderProjectLink(p.link, "Link")}</div>
         </div>
         ${p.bullets && p.bullets.length > 0 ? `
         <ul class="bullet-list">

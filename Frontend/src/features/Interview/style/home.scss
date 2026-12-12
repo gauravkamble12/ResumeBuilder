@@ -244,11 +244,11 @@
     overflow: hidden;
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
+  }
 
-    &:focus-visible + .resume-dropzone {
-      border-color: #ef3b77;
-      box-shadow: 0 0 0 3px rgba(243, 11, 80, 0.12);
-    }
+  .resume-field:focus-within .resume-dropzone {
+    border-color: #ef3b77;
+    box-shadow: 0 0 0 3px rgba(243, 11, 80, 0.12);
   }
 
   .resume-dropzone {
@@ -504,7 +504,7 @@
 
     .reports-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
       gap: 1rem;
     }
 
