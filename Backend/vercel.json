@@ -9,10 +9,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 60,
-      "includeFiles": [
-        "node_modules/@sparticuz/chromium/**",
-        "node_modules/unpdf/**"
-      ]
+      "includeFiles": "{node_modules/@sparticuz/chromium/**,node_modules/unpdf/**}"
     }
   }
 }
