@@ -1,5 +1,4 @@
 const mongoose = require("mongoose");
-const { PDFParse } = require("pdf-parse");
 const {
     generateInterviewReport,
     generateStructuredResumeData,
@@ -8,6 +7,12 @@ const {
     AVAILABLE_TEMPLATES
 } = require("../services/ai.service");
 const interviewReportModel = require("../models/interviewReport.models");
+
+async function extractPdfText(buffer) {
+    const { extractText } = await import("unpdf");
+    const { text } = await extractText(new Uint8Array(buffer), { mergePages: true });
+    return (typeof text === "string" ? text : Array.isArray(text) ? text.join("\n") : "").trim();
+}
 
 const VALID_TEMPLATE_IDS = new Set(AVAILABLE_TEMPLATES.map((t) => t.id));
 
@@ -37,12 +42,7 @@ async function generateInterViewReportController(req, res) {
     try {
         let resumeContent = "";
         if (req.file) {
-            const parser = new PDFParse({ data: req.file.buffer });
-            try {
-                resumeContent = (await parser.getText()).text?.trim() || "";
-            } finally {
-                await parser.destroy();
-            }
+            resumeContent = await extractPdfText(req.file.buffer);
         }
 
         const selfDescription = req.body?.selfDescription?.trim() || "";

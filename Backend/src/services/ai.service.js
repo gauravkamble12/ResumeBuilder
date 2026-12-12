@@ -2,7 +2,6 @@ const fs = require("fs");
 const path = require("path");
 require("dotenv").config({ path: path.resolve(__dirname, "../../.env") });
 const { z } = require("zod");
-const puppeteer = require("puppeteer-core");
 const { AVAILABLE_TEMPLATES, renderResumeHtml } = require("./resumeTemplates");
 
 const NVIDIA_BASE_URL = (process.env.NVIDIA_BASE_URL || "https://integrate.api.nvidia.com/v1").replace(/\/+$/, "");
@@ -409,6 +408,7 @@ async function getPdfBrowser() {
     const systemExecutablePath = resolveSystemBrowserExecutablePath();
 
     sharedBrowserPromise = (async () => {
+        const puppeteer = require("puppeteer-core");
         if (systemExecutablePath) {
             return puppeteer.launch({
                 executablePath: systemExecutablePath,

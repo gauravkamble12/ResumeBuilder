@@ -12,10 +12,9 @@
   "license": "ISC",
   "type": "commonjs",
   "engines": {
-    "node": "22.x"
+    "node": "24.x"
   },
   "dependencies": {
-    "@google/genai": "^2.32.0",
     "@sparticuz/chromium": "^158.0.1",
     "bcryptjs": "^3.0.3",
     "cookie-parser": "^1.4.7",
@@ -25,9 +24,8 @@
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.11.3",
     "multer": "^2.5.0",
-    "pdf-parse": "^2.4.5",
     "puppeteer-core": "^26.1.0",
-    "zod": "^4.6.7",
-    "zod-to-json-schema": "^3.25.2"
+    "unpdf": "^3.1.0",
+    "zod": "^4.6.7"
   }
 }
