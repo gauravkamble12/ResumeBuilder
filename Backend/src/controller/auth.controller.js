@@ -4,10 +4,11 @@ const jwt = require("jsonwebtoken");
 const tokenBlacklistModel = require("../models/blacklist.model");
 
 function getAuthCookieOptions() {
+    const isCrossSiteHttps = process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
     return {
         httpOnly: true,
-        sameSite: "lax",
-        secure: process.env.NODE_ENV === "production",
+        sameSite: isCrossSiteHttps ? "none" : "lax",
+        secure: isCrossSiteHttps,
         maxAge: 24 * 60 * 60 * 1000
     };
 }

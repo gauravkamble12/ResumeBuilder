@@ -7,7 +7,7 @@ const app = express();
 
 const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:5173")
     .split(",")
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
     .filter(Boolean);
 
 app.use(express.json());
@@ -16,6 +16,14 @@ app.use(cors({
     origin: allowedOrigins,
     credentials: true
 }));
+
+app.get("/", (req, res) => {
+    res.status(200).json({ status: "ok", service: "ResumeAI Backend" });
+});
+
+app.get("/api/health", (req, res) => {
+    res.status(200).json({ status: "ok" });
+});
 
 /* require all the routes here */
 const authRouter = require("./routes/auth.routes");

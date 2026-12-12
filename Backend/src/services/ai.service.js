@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 require("dotenv").config({ path: path.resolve(__dirname, "../../.env") });
 const { z } = require("zod");
-const puppeteer = require("puppeteer");
+const puppeteer = require("puppeteer-core");
 const { AVAILABLE_TEMPLATES, renderResumeHtml } = require("./resumeTemplates");
 
 const NVIDIA_BASE_URL = (process.env.NVIDIA_BASE_URL || "https://integrate.api.nvidia.com/v1").replace(/\/+$/, "");
@@ -367,18 +367,9 @@ ${jobDescription || "Not provided"}`;
 
 let sharedBrowserPromise = null;
 
-function resolveBrowserExecutablePath() {
+function resolveSystemBrowserExecutablePath() {
     if (typeof process.env.PUPPETEER_EXECUTABLE_PATH === "string" && process.env.PUPPETEER_EXECUTABLE_PATH && fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)) {
         return process.env.PUPPETEER_EXECUTABLE_PATH;
-    }
-
-    try {
-        const bundledPath = puppeteer.executablePath();
-        if (typeof bundledPath === "string" && bundledPath && fs.existsSync(bundledPath)) {
-            return bundledPath;
-        }
-    } catch {
-        // Ignore and fall back to system browsers
     }
 
     const systemCandidates = process.platform === "win32"
@@ -415,22 +406,32 @@ async function getPdfBrowser() {
         }
     }
 
-    const executablePath = resolveBrowserExecutablePath();
-    const launchOptions = {
-        headless: true,
-        args: [
-            "--no-sandbox",
-            "--disable-setuid-sandbox",
-            "--disable-dev-shm-usage",
-            "--disable-gpu",
-            "--no-first-run"
-        ]
-    };
-    if (executablePath) {
-        launchOptions.executablePath = executablePath;
-    }
+    const systemExecutablePath = resolveSystemBrowserExecutablePath();
 
-    sharedBrowserPromise = puppeteer.launch(launchOptions);
+    sharedBrowserPromise = (async () => {
+        if (systemExecutablePath) {
+            return puppeteer.launch({
+                executablePath: systemExecutablePath,
+                headless: true,
+                args: [
+                    "--no-sandbox",
+                    "--disable-setuid-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                    "--no-first-run"
+                ]
+            });
+        }
+
+        // Serverless / container fallback using @sparticuz/chromium
+        const { default: chromium } = await import("@sparticuz/chromium");
+        const executablePath = await chromium.executablePath();
+        return puppeteer.launch({
+            args: chromium.args,
+            executablePath,
+            headless: true
+        });
+    })();
 
     try {
         return await sharedBrowserPromise;
